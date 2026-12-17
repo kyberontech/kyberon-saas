@@ -16,12 +16,20 @@ export async function GET() {
   // Preenche `value` com a última leitura conhecida (tabela Reading, gravada
   // pelo worker MQTT server-side) em vez de 0 fixo — evita o card "zerar" ao
   // reabrir o dashboard, antes de chegar uma mensagem MQTT nova.
-  const latestReadings = await prisma.reading.findMany({
-    where:    { tenantId: auth.user.tenantId },
-    orderBy:  { timestamp: 'desc' },
-    distinct: ['cardId'],
-  })
-  const latestValueByCardId = new Map(latestReadings.map(r => [r.cardId, r.value]))
+  // Uma consulta por card, usando o índice (tenantId, cardId, timestamp):
+  // cada uma lê apenas 1 linha. (O `distinct` do Prisma é feito em memória e
+  // carregava TODAS as leituras do tenant — milhões de linhas — derrubando o app.)
+  const latestValueByCardId = new Map<string, number>()
+  await Promise.all(
+    cards.map(async c => {
+      const last = await prisma.reading.findFirst({
+        where:   { tenantId: auth.user.tenantId, cardId: c.id },
+        orderBy: { timestamp: 'desc' },
+        select:  { value: true },
+      })
+      if (last) latestValueByCardId.set(c.id, last.value)
+    })
+  )
 
   return NextResponse.json(
     cards.map(c => ({ ...c, value: latestValueByCardId.get(c.id) ?? 0 }))
